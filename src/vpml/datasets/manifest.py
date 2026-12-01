@@ -115,6 +115,14 @@ def _case_id(shape_id: str, strength: float) -> str:
     return "case_" + hashlib.sha256(_canonical({"shape_id": shape_id, "strength": strength})).hexdigest()[:24]
 
 
+def rescale_case(case: Mapping, k0: float, amplitudes: Mapping) -> dict:
+    """Transfer the same dimensionless initial fields to a different domain."""
+    case = dict(case, k0=_finite_real(k0, "k0", positive=True))
+    case["shape_id"] = _shape_id(case, amplitudes)
+    case["case_id"] = _case_id(case["shape_id"], case["strength"])
+    return case
+
+
 def _choices(values: Sequence, name: str, convert) -> list:
     if isinstance(values, (str, bytes)) or not isinstance(values, Sequence) or not values:
         raise ValueError(f"{name} must be a nonempty sequence")

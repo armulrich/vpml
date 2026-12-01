@@ -60,7 +60,7 @@ def _atomic_json(path, value):
 
 def generate_reference_resumable(case,destination,*,nx=1024,nv=8192,dt=.01,
                                  block_steps=100,on_block=None,max_blocks=None,
-                                 batched_v_prefilter=False):
+                                 batched_v_prefilter=False,stop_requested=None):
     """Advance one full kinetic case, committing a recoverable state per block.
 
     The callback must commit the backing persistent volume. Two kinetic states are
@@ -95,7 +95,7 @@ def generate_reference_resumable(case,destination,*,nx=1024,nv=8192,dt=.01,
         _atomic_json(meta_path,meta)
         if on_block:on_block(meta)
     limit=120 if max_blocks is None else min(120,block+max_blocks)
-    while block<limit:
+    while block<limit and not (stop_requested and stop_requested()):
         f,values=advance(f);arr=np.asarray(values)
         if not np.isfinite(arr).all():raise FloatingPointError(f'Nonfinite reference block {block+1}')
         next_block=block+1
@@ -112,7 +112,7 @@ def generate_reference_resumable(case,destination,*,nx=1024,nv=8192,dt=.01,
             old=dest/f'kinetic_{next_block-2:04d}.npy'
             if old.exists():old.unlink()
         block=next_block
-    if block==120 and not (dest/'states.npy').exists():
+    if block==120 and meta.get('status')!='complete':
         raw=np.empty((12001,3,128),np.float32)
         raw[0]=np.load(dest/'moments_0000.npy')
         for i in range(120):raw[1+i*100:1+(i+1)*100]=np.load(dest/f'moments_{i+1:04d}.npy')
