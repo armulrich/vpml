@@ -118,6 +118,58 @@ interval. The kinetic trajectory supplies the comparison energy.
 Use a fresh results directory for each checkpoint. The energy curves and
 report can be copied and plotted on a machine without the training dataset.
 
+Wavenumber transfer and linear Landau benchmarks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The design in ``benchmarks/wavenumber_transfer.json`` selects validation
+coefficient sets, strengths, spatial fundamentals and a density-cosine
+amplitude. Preparing a suite identifies exact matches in the two reference
+archives and writes the missing cases into native solver manifests.
+
+.. code-block:: bash
+
+   python -m vpml.cli.benchmark_references prepare \
+       --design benchmarks/wavenumber_transfer.json \
+       --gaussian-manifest "$gaussian_reference/manifest.json" \
+       --landau-manifest "$landau_archive/manifest.json" --out "$suite"
+
+To generate the missing references on Delta, stage the prepared directory
+and a pinned source checkout. Use the project Python environment and an
+explicit cumulative GPU allowance. The launcher records submission IDs and
+charges in the suite directory. The scheduler enforces the wall limit if the
+client disconnects.
+
+.. code-block:: bash
+
+   python scripts/delta/run_benchmark_references.py test-submit \
+       --out "$suite" --budget-su 1 --wall-minutes 55
+   python scripts/delta/run_benchmark_references.py submit \
+       --out "$suite" --budget-su 1 --wall-minutes 55
+   python scripts/delta/run_benchmark_references.py budget --out "$suite" --budget-su 1
+
+Copy completed references and their integrity records back to the evaluation
+machine. For each checkpoint, supply its original normalization and training
+protocol. Repeating the command verifies and reuses completed curves.
+
+.. code-block:: bash
+
+   python -m vpml.diagnostics.benchmark_rollout --manifest "$suite/suite.json" \
+       --reference-root "gaussian_validation=$gaussian_reference" \
+       --reference-root "gaussian_generated=$suite/gaussian" \
+       --reference-root "landau_archive=$landau_archive/reference" \
+       --reference-root "landau_generated=$suite/landau" \
+       --protocol "$training_run/training-protocol.json" --normalization "$normalization" \
+       --checkpoint "$checkpoint" --checkpoint-sha256 "$checkpoint_sha256" --output "$run"
+   python -m vpml.diagnostics.benchmark_energy_plot --suite "$suite/suite.json" \
+       --run "$run" --show-step "$optimizer_update" --output "$figures"
+
+Provide additional ``--run`` directories to score other checkpoints against
+the same references. For a different training dataset, verify overlap of its
+initial conditions and pass its actual fundamentals with ``--training-k``.
+The mixture tests hold the dimensionless initial profiles fixed across domains.
+The single-cosine tests measure the damping rate from half the slope of log
+peak energy and the oscillation frequency from the spacing of energy peaks.
+
 Historical Modal runs
 ~~~~~~~~~~~~~~~~~~~~~
 
