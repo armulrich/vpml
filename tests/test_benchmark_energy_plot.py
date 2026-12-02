@@ -40,3 +40,17 @@ class BenchmarkPlotTests(unittest.TestCase):
             assert len(fig.axes) == 3
             assert all(ax.get_xlim() == (0, 120) and ax.get_xlabel() for ax in fig.axes)
             assert any("Awaiting curves" in t.get_text() for ax in fig.axes for t in ax.texts)
+
+    def test_featured_landau_panel_keeps_its_own_energy_scale(self):
+        t = np.linspace(0, 120, 4801)
+        canonical = np.exp(-.03 * t) * np.cos(t) ** 2
+        suite = {"training_wavenumbers": [.4], "cases": []}
+        results = {}
+        for k, scale in ((.25, 1e8), (.35, 1.), (.55, 1e-3)):
+            case_id = f"landau-{k}"
+            suite["cases"].append(dict(case_id=case_id, family="landau", k0=k))
+            results[case_id] = t, canonical, canonical * scale
+        featured, low, high = landau_figure(suite, results, 2342, .35).axes
+        self.assertEqual(low.get_ylim(), high.get_ylim())
+        self.assertGreaterEqual(low.get_ylim()[1], 1e8)
+        self.assertLess(featured.get_ylim()[1], 1e4)

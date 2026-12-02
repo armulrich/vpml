@@ -228,7 +228,8 @@ def landau_figure(suite, results, step, featured_k):
                                      for name, x in zip(("Kinetic", "Closure"), rates)))
                 ax.text(.025, .035, label, transform=ax.transAxes, ha="left", va="bottom", fontsize=9,
                         bbox=dict(facecolor="white", alpha=.9, edgecolor="none", pad=3))
-    _common_scale(fig.axes)
+    _common_scale(fig.axes[:1])
+    _common_scale(fig.axes[1:])
     _legend(fig, [Line2D([], [], color=KINETIC_COLOR, label="Kinetic reference"),
                   Line2D([], [], color=MODEL_COLOR, ls="--", label=f"Closure · update {step}")])
     return fig
