@@ -209,6 +209,37 @@ Resolution diagnostics
 Use convergence comparisons alongside conservation and positivity diagnostics.
 A finite trajectory or a conserved integral alone does not establish accuracy.
 
+Frozen closure on a different spatial grid
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Choose one case from a benchmark suite and its original kinetic manifest.
+Generate a new reference with the original kinetic discretization and a finer
+moment output grid. Use a fresh directory for each artifact.
+
+.. code-block:: bash
+
+   python -m vpml.diagnostics.grid_reference --manifest "$suite" \
+     --native-manifest "$native" --case-id "$case_id" --output-nx 256 \
+     --output "$run/reference"
+   for nx in 128 256; do
+     python -m vpml.diagnostics.grid_rollout --reference "$run/reference/reference.npz" \
+       --protocol "$protocol" --normalization "$normalization" \
+       --checkpoint "$checkpoint" --checkpoint-sha256 "$checkpoint_sha256" \
+       --nx "$nx" --output "$run/nx$nx"
+   done
+   python -m vpml.diagnostics.grid_comparison \
+     --case "$run/reference" "$run/nx128" "$run/nx256" --output "$run/figures"
+
+Both autonomous forecasts use the same kinetic initial condition and frozen
+weights. The comparison evaluates the two forecasts on the fine reference
+grid over their common finite time interval. It Fourier-interpolates the
+coarse density, velocity and pressure and reports a relative error for each
+field. Repeat ``--case`` for additional initial conditions. To check sensitivity
+to the integration step, use ``--substeps 2`` on both grids and supply new output
+directories. This preserves the physical intervals between history and output
+samples. Compare runtime for completed trajectories on the same hardware,
+with compilation reported separately.
+
 Plot saved energy trajectories
 ------------------------------
 
