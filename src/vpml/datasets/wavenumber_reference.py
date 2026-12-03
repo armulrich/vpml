@@ -15,7 +15,10 @@ import jax.numpy as jnp
 from vpml.datasets.interface_flux import sha256_json, sha256_file
 
 
-def reference_kernel(case,*,nx=1024,nv=8192,dt=.01,steps=10,batched_v_prefilter=False):
+def reference_kernel(case,*,nx=1024,nv=8192,dt=.01,steps=10,batched_v_prefilter=False,
+                     output_nx=128):
+    if type(output_nx) is not int or not 2 <= output_nx <= nx or output_nx % 2:
+        raise ValueError("output_nx must be even and between 2 and the kinetic nx")
     cfg=PhysicalGridVlasovPoissonConfig(Nx=nx,Nv=nv,Lx=case['domain_length'],vmin=-8,vmax=8,dt=dt,T=120)
     ops=build_physical_grid_ops(cfg)
     if batched_v_prefilter:ops['batched_v_prefilter']=True
@@ -24,10 +27,10 @@ def reference_kernel(case,*,nx=1024,nv=8192,dt=.01,steps=10,batched_v_prefilter=
     def moments(f):
         perturb=f-fv[:,None]
         m=jnp.stack([jnp.trapezoid(perturb*cfg.v[:,None]**j,x=cfg.v,axis=0) for j in range(3)])
-        mh=jnp.fft.rfft(m,axis=-1)[:,:65]*(128/nx)
+        mh=jnp.fft.rfft(m,axis=-1)[:,:output_nx//2+1]*(output_nx/nx)
         # Historical output convention: do not double this Nyquist coefficient.
         mh=mh.at[:,-1].set(jnp.real(mh[:,-1]))
-        return jnp.fft.irfft(mh,n=128,axis=-1).astype(jnp.float32)
+        return jnp.fft.irfft(mh,n=output_nx,axis=-1).astype(jnp.float32)
     @jax.jit
     def advance(f):
         def body(f,_):
