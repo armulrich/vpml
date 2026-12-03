@@ -4,7 +4,7 @@ import json
 import numpy as np
 import pytest
 
-from vpml.datasets.benchmark_references import _landau_case
+from vpml.datasets.benchmark_references import LANDAU_NUMERICS, _landau_case
 from vpml.datasets.evolution import ReferenceEvolution
 from vpml.datasets.manifest import Numerics, build_manifest
 from vpml.datasets.wavenumber_reference import reference_kernel
@@ -40,6 +40,7 @@ def test_landau_matches_archive_on_128_grid_including_half_steps(tmp_path):
         np.testing.assert_array_equal(archive["moments"], expected)
         meta = json.loads(str(archive["metadata"]))
         assert meta["kinetic_nx"] == 256 and meta["output_nx"] == 128
+        assert (meta["source_kinetic_nx"], meta["source_kinetic_nv"]) == (256, 32)
         assert meta["rollout_seconds"] > 0 and meta["compile_seconds"] > 0
     contents = path.read_bytes()
     with pytest.raises(FileExistsError):
@@ -49,6 +50,29 @@ def test_landau_matches_archive_on_128_grid_including_half_steps(tmp_path):
     paths[1].write_text(json.dumps(source))
     with pytest.raises(ValueError, match="digest"):
         generate(*paths, "wave", 128, tmp_path / "other")
+
+
+def test_landau_uses_explicit_solver_grid_with_historical_manifest(tmp_path, monkeypatch):
+    native = dict(_landau_case(.35, .001), case_id="wave")
+    case = dict(case_id="wave", reference_id="wave", k0=.35, family="landau",
+                strength=.001, source="landau_archive")
+    paths = _manifests(tmp_path, case, {"cases": [native]})
+    manifest_before = paths[1].read_bytes()
+    monkeypatch.setitem(LANDAU_NUMERICS, "final_time", .05)
+    with pytest.raises(ValueError, match="together"):
+        generate(*paths, "wave", 32, tmp_path / "missing", kinetic_nx=32)
+    path = generate(*paths, "wave", 32, tmp_path / "overridden", kinetic_nx=32, kinetic_nv=24)
+    f, observe, advance = reference_kernel(native, nx=32, nv=24, steps=5, dt=.01,
+                                          output_nx=32, batched_v_prefilter=True)
+    _, after = advance(f)
+    with np.load(path, allow_pickle=False) as archive:
+        np.testing.assert_array_equal(archive["moments"][[0, -1]],
+                                      np.stack([np.asarray(observe(f)), np.asarray(after[-1])]))
+        meta = json.loads(str(archive["metadata"]))
+        assert (meta["kinetic_nx"], meta["kinetic_nv"], meta["output_nx"]) == (32, 24, 32)
+        assert (meta["source_kinetic_nx"], meta["source_kinetic_nv"]) == (1024, 8192)
+        assert (meta["dt"], meta["save_dt"]) == (.01, .025)
+    assert paths[1].read_bytes() == manifest_before
 
 
 def test_gaussian_resolves_same_case_on_finer_grid(tmp_path):
