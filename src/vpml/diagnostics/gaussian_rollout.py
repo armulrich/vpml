@@ -42,12 +42,13 @@ def electric_energy(density_perturbation, k0):
     return (np.pi / k0) * np.mean(field**2, axis=-1)
 
 
-def forecast_energy(params, initial, k0, config, rollout, *, steps, chunk_steps):
-    """Return the finite prefix, including t=0, and the first failed step if observed.
+def forecast_chunks(params, initial, k0, config, rollout, *, steps, chunk_steps):
+    """Yield finite raw moment and energy chunks, with t=0 as the first chunk.
 
     Check all three physical fields and electric energy at every step. The
     kernel returns its latent state at chunk boundaries. Reference samples
-    after the initial condition are never inputs to the forecast.
+    after the initial condition are never inputs to the forecast. A short
+    trajectory ends just before its first failed internal step.
     """
     if steps < 1 or chunk_steps < 1 or steps % chunk_steps:
         raise ValueError("Forecast must contain complete positive-length chunks")
@@ -59,8 +60,8 @@ def forecast_energy(params, initial, k0, config, rollout, *, steps, chunk_steps)
     latent = None
     amplitude = jnp.asarray([np.sqrt(np.mean(initial[0]**2))], state.dtype)
     modes = jnp.arange(config.nx // 2 + 1, dtype=state.dtype) * k0
-    energies = [np.atleast_1d(electric_energy(initial[0], k0))]
-    for start in range(0, steps, chunk_steps):
+    yield initial[None], np.atleast_1d(electric_energy(initial[0], k0))
+    for _ in range(0, steps, chunk_steps):
         states, memory = rollout(params, state, history, closure_history, counter,
                                  previous, latent, amplitude, modes)
         history, closure_history, _, counter, previous, latent = memory
@@ -73,10 +74,18 @@ def forecast_energy(params, initial, k0, config, rollout, *, steps, chunk_steps)
         invalid = np.flatnonzero(~finite)
         if len(invalid):
             first = int(invalid[0])
-            energies.append(energy[:first])
-            return np.concatenate(energies), start + first + 1
-        energies.append(energy)
-    return np.concatenate(energies), None
+            if first:
+                yield physical[:first], energy[:first]
+            return
+        yield physical, energy
+
+
+def forecast_energy(params, initial, k0, config, rollout, *, steps, chunk_steps):
+    """Return the finite energy prefix and the first failed step if observed."""
+    chunks = forecast_chunks(params, initial, k0, config, rollout,
+                             steps=steps, chunk_steps=chunk_steps)
+    curve = np.concatenate([energy for _, energy in chunks])
+    return curve, len(curve) if len(curve) <= steps else None
 
 
 def _status(failed):
