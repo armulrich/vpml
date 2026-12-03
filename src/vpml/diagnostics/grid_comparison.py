@@ -45,6 +45,42 @@ def field_errors(reference, prediction):
     return error
 
 
+def density_mode_errors(reference, coarse, fine, k0):
+    """Time RMS of normalized complex density coefficients and their differences.
+
+    Inputs contain n-1 on a shared time interval. Coefficients use exp(-ikx)
+    and 1/N normalization. The coarse even-grid Nyquist cosine splits equally
+    between positive and negative frequencies when interpolated. Higher coarse
+    coefficients vanish exactly. Errors retain both amplitude and phase.
+    """
+    ntime, nx = reference.shape
+    coarse_nx = coarse.shape[-1]
+    if fine.shape != reference.shape or coarse.shape[0] != ntime or not 1 < coarse_nx < nx:
+        raise ValueError("Expected paired density histories on coarse and fine spatial grids")
+    target = np.fft.rfft(np.asarray(reference, dtype=np.float64), axis=-1, norm="forward")
+    predicted = np.fft.rfft(np.asarray(fine, dtype=np.float64), axis=-1, norm="forward")
+    interpolated = np.zeros_like(target)
+    coarse_hat = np.fft.rfft(np.asarray(coarse, dtype=np.float64), axis=-1, norm="forward")
+    if coarse_nx % 2 == 0:
+        coarse_hat[:, -1] *= 0.5
+    interpolated[:, :coarse_hat.shape[1]] = coarse_hat
+    rms = [np.hypot.reduce(np.abs(values), axis=0) / np.sqrt(ntime)
+           for values in (target, interpolated - target, predicted - target)]
+    modes = []
+    for mode, (amplitude, coarse_error, fine_error) in enumerate(zip(*rms)):
+        modes.append(dict(mode=mode, k=k0 * mode, reference_rms=amplitude,
+                          coarse_error_rms=coarse_error, fine_error_rms=fine_error,
+                          coarse_relative_error=coarse_error / amplitude if amplitude > 0 else None,
+                          fine_relative_error=fine_error / amplitude if amplitude > 0 else None))
+    # Parseval on the fine grid: positive/negative frequency pairs both count.
+    weights = np.full(target.shape[-1], np.sqrt(2.))
+    if nx % 2 == 0:
+        weights[-1] = 1.
+    band = slice(coarse_nx // 2 + 1, None)
+    high_band = [float(np.hypot.reduce(weights[band] * values[band], initial=0.)) for values in rms]
+    return modes, high_band
+
+
 def _load_prediction(directory, reference, reference_hash, times):
     receipt = read_json(directory / "receipt.json")
     path = directory / "moments.npz"
@@ -62,8 +98,8 @@ def _load_prediction(directory, reference, reference_hash, times):
     return receipt, moments
 
 
-def compare_case(reference_dir, coarse_dir, fine_dir):
-    """Score both forecasts over their shared time interval; plot the full fine prefix."""
+def compare_case(reference_dir, coarse_dir, fine_dir, *, mode_rows=None):
+    """Score both forecasts over their shared interval and optionally collect per-mode rows."""
     path = reference_dir / "reference.npz"
     with np.load(path, allow_pickle=False) as archive:
         reference = json.loads(str(archive["metadata"]))
@@ -84,13 +120,25 @@ def compare_case(reference_dir, coarse_dir, fine_dir):
         if coarse[0][key] != fine[0][key]:
             raise ValueError(f"Paired forecast receipts disagree on {key}")
     common = min(len(coarse[1]), len(fine[1]))
+    modes, (high_signal, coarse_high_error, fine_high_error) = density_mode_errors(
+        moments[:common, 0], coarse[1][:common, 0], fine[1][:common, 0], reference["k0"])
+    if mode_rows is not None:
+        density = moments[:common, 0]
+        storage_scale = (np.finfo(density.dtype).eps * np.hypot.reduce(density.ravel(), dtype=np.float64)
+                         / np.sqrt(density.size))
+        mode_rows.extend(dict(case_id=reference["case_id"], k0=reference["k0"], coarse_nx=coarse[0]["nx"],
+                              fine_nx=nx, checkpoint_step=fine[0]["checkpoint_step"],
+                              scored_through=times[common - 1], reference_dtype=str(density.dtype),
+                              reference_storage_precision_scale=float(storage_scale), **mode) for mode in modes)
     rows = []
-    for meta, predicted in (coarse, fine):
+    for (meta, predicted), high_error in zip((coarse, fine), (coarse_high_error, fine_high_error)):
         rows.append(dict(case_id=reference["case_id"], family=reference["family"], k0=reference["k0"],
                          checkpoint_step=meta["checkpoint_step"], prediction_nx=meta["nx"], comparison_nx=nx,
                          evaluation_dt=meta["evaluation_dt"], status=meta["status"],
                          last_forecast_time=times[len(predicted) - 1], scored_through=times[common - 1],
                          **field_errors(moments[:common], predicted[:common]),
+                         above_coarse_nyquist_reference_rms=high_signal,
+                         above_coarse_nyquist_density_error_rms=high_error,
                          model_device=meta["device"], model_compile_seconds=meta["compile_seconds"],
                          model_rollout_seconds=meta["rollout_seconds"], kinetic_device=reference["device"],
                          kinetic_compile_seconds=reference["compile_seconds"],
@@ -121,25 +169,68 @@ def energy_figure(cases):
     return fig
 
 
+def density_spectrum_figure(cases, modes):
+    """Absolute, phase-sensitive errors over the shared interval, including roundoff-scale tails."""
+    fig = Figure(figsize=(4.8 * len(cases), 3.6), layout="constrained")
+    axes = fig.subplots(1, len(cases), squeeze=False)[0]
+    for ax, (case, *_) in zip(axes, cases):
+        rows = [row for row in modes if row["case_id"] == case["case_id"] and row["mode"] > 0]
+        first = rows[0]
+        k = np.array([row["k"] for row in rows])
+        ax.set_xscale("log")
+        ax.set_yscale("log", nonpositive="mask")
+        for field, color, label in (("reference_rms", "#224D71", "Kinetic amplitude"),
+                                    ("coarse_error_rms", "#757575", f"{first['coarse_nx']}-point error"),
+                                    ("fine_error_rms", "#B95020", f"{first['fine_nx']}-point error")):
+            values = np.array([row[field] for row in rows])
+            ax.plot(k, np.ma.masked_less_equal(values, 0), color=color, lw=1.0, label=label,
+                    ls="--" if field == "coarse_error_rms" else "-")
+        nyquist = case["k0"] * first["coarse_nx"] / 2
+        ax.axvline(nyquist, color="#888888", lw=.7, ls=":")
+        ax.text(nyquist, .96, "Coarse Nyquist ", ha="right", va="top", size=8, transform=ax.get_xaxis_transform())
+        if first["reference_storage_precision_scale"] > 0:
+            ax.axhline(first["reference_storage_precision_scale"], color="#888888", ls="-.", lw=.85,
+                       label="Storage precision guide")
+        name = "Landau damping" if case["family"] == "landau" else "Mixture"
+        ax.set(title=rf"{name}, $k_0={case['k0']:.2f}$", xlabel=r"Wavenumber $k=j k_0$",
+               ylabel=r"Time RMS of density coefficient", xlim=(k[0], k[-1]))
+        ax.spines[["right", "top"]].set_visible(False)
+        ax.grid(axis="y", which="major", color="#D7DBE0", linewidth=.6)
+        ax.set_axisbelow(True)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="outside lower center", ncols=2, frameon=False, handlelength=3.5)
+    return fig
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", nargs=3, type=Path, action="append", required=True,
                         metavar=("REFERENCE", "COARSE", "FINE"), help="Repeat once per physical initial condition")
     parser.add_argument("--output", required=True, type=Path, help="New comparison directory")
     args = parser.parse_args(argv)
-    rows, panels = [], []
+    rows, modes, panels = [], [], []
     for paths in args.case:
-        scores, panel = compare_case(*paths)
+        scores, panel = compare_case(*paths, mode_rows=modes)
         rows.extend(scores)
         panels.append(panel)
     args.output.mkdir(parents=True, exist_ok=False)
-    with (args.output / "field-errors.csv").open("x", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=rows[0])
-        writer.writeheader()
-        writer.writerows(rows)
+    for name, table in (("field-errors.csv", rows), ("density-modes.csv", modes)):
+        with (args.output / name).open("x", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=table[0])
+            writer.writeheader()
+            writer.writerows(table)
     fig = energy_figure(panels)
+    spectrum = density_spectrum_figure(panels, modes)
+    spectrum_note = ("Time RMS of the unit-normalized complex Fourier coefficient of n-1 and of its "
+                     "prediction errors, including phase. All three curves use the same time interval per case. "
+                     "The precision guide is the stored reference dtype epsilon times the space-time RMS of n-1. "
+                     "It indicates a scale for rounding of stored fields, not a measured kinetic solver noise "
+                     "floor. Weak reference harmonics in Landau damping can be dominated by numerical noise. "
+                     "The zero mode and exact zeros are included in density-modes.csv.")
     for ext in ("pdf", "png"):
         fig.savefig(args.output / f"grid-transfer-energy.{ext}", dpi=220)
+        spectrum.savefig(args.output / f"density-mode-errors.{ext}", dpi=220,
+                         metadata={"Subject" if ext == "pdf" else "Description": spectrum_note})
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ import json
 import numpy as np
 import pytest
 
-from vpml.diagnostics.grid_comparison import compare_case, field_errors, main
+from vpml.diagnostics.grid_comparison import compare_case, density_mode_errors, field_errors, main
 from vpml.io.serialization import file_digest
 
 
@@ -29,6 +29,24 @@ def test_interpolate_native_primitives_before_scoring():
     assert with_extra_mode["density_relative_l2"] > .2
     assert with_extra_mode["velocity_relative_l2"] < 2e-15
     assert with_extra_mode["pressure_relative_l2"] < 2e-15
+
+
+def test_spectrum_retains_phase_and_splits_coarse_nyquist():
+    coarse_x, fine_x = (2 * np.pi * np.arange(n) / n for n in (8, 32))
+    target = (np.cos(fine_x) + .8 * np.cos(4 * fine_x) + .4 * np.sin(6 * fine_x))[None, :]
+    coarse = (np.sin(coarse_x) + .8 * np.cos(4 * coarse_x))[None, :]
+    modes, (high_signal, coarse_error, fine_error) = density_mode_errors(target, coarse, target, .35)
+    assert modes[1]["coarse_error_rms"] == pytest.approx(np.sqrt(.5))  # Same amplitude, phase shifted.
+    assert modes[4]["reference_rms"] == pytest.approx(.4)
+    assert modes[4]["coarse_error_rms"] < 1e-14
+    assert modes[6]["k"] == pytest.approx(2.1)
+    assert modes[6]["reference_rms"] == pytest.approx(.2)
+    assert modes[6]["coarse_relative_error"] == pytest.approx(1)
+    assert high_signal == pytest.approx(.4 / np.sqrt(2))
+    assert coarse_error == pytest.approx(high_signal)
+    assert fine_error == 0
+    zeros, _ = density_mode_errors(np.zeros((2, 32)), np.zeros((2, 8)), np.zeros((2, 32)), .35)
+    assert all(row["fine_relative_error"] is None for row in zeros)
 
 
 def _case_directories(tmp_path):
@@ -67,8 +85,14 @@ def test_common_horizon_scores_and_separate_full_curves(tmp_path):
     with (output / "field-errors.csv").open() as fp:
         rows = list(csv.DictReader(fp))
     assert [row["prediction_nx"] for row in rows] == ["8", "16"]
+    with (output / "density-modes.csv").open() as fp:
+        spectrum = list(csv.DictReader(fp))
+    assert [int(row["mode"]) for row in spectrum] == list(range(9))
+    assert all(row["scored_through"] == "40.0" and row["reference_dtype"] == "float64" for row in spectrum)
     assert (output / "grid-transfer-energy.pdf").is_file()
     assert (output / "grid-transfer-energy.png").is_file()
+    assert (output / "density-mode-errors.pdf").is_file()
+    assert (output / "density-mode-errors.png").is_file()
     with pytest.raises(FileExistsError):
         main(argv)
 

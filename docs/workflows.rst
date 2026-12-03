@@ -240,6 +240,13 @@ directories. This preserves the physical intervals between history and output
 samples. Compare runtime for completed trajectories on the same hardware,
 with compilation reported separately.
 
+For a runtime comparison at equal spatial resolution, pass both
+``--kinetic-nx`` and ``--kinetic-nv`` to the reference generator, and set
+``--output-nx`` to that kinetic spatial resolution. The reference records
+the original and evaluated kinetic grid sizes. The density-mode report
+compares the forecasts' complex Fourier coefficients with the reference
+on the common time interval.
+
 Plot saved energy trajectories
 ------------------------------
 
