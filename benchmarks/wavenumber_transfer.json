@@ -1,0 +1,6 @@
+{
+  "wavenumbers": [0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55],
+  "validation_seeds": [28097, 28137],
+  "strengths": [0.1, 1.0],
+  "landau_epsilon": 0.001
+}
